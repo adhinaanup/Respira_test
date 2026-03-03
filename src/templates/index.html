@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Respira | Respiratory Disease Prediction</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <!-- Google Fonts: Outfit (Heading) and Inter (Body) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@500;700&display=swap"
+        rel="stylesheet">
+</head>
+
+<body>
+    <div class="glass-background"></div>
+
+    <div class="container">
+        <header>
+            <div class="logo">Respira</div>
+            <p class="subtitle">Advanced AI for Respiratory Disease Classification</p>
+        </header>
+
+        <main>
+            <div class="upload-area" id="drop-zone">
+                <input type="file" id="file-input" accept=".wav" hidden>
+                <div class="icon-container">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                        class="feather feather-cloud-lightning">
+                        <path d="M19 16.9A5 5 0 0 0 18 7h-1.26a8 8 0 1 0-11.62 9"></path>
+                        <polyline points="13 11 9 17 15 17 11 23"></polyline>
+                    </svg>
+                </div>
+                <h3>Upload Lung Sound</h3>
+                <p>Drag & drop a .wav file here, or click to browse</p>
+                <button class="btn-primary" onclick="document.getElementById('file-input').click()">Select Audio
+                    File</button>
+            </div>
+
+            <div id="loading" class="hidden">
+                <div class="spinner"></div>
+                <p>Analyzing audio patterns...</p>
+            </div>
+
+            <div id="result-container" class="hidden">
+                <div class="result-card">
+                    <div class="prediction-header">
+                        <span>Prediction</span>
+                        <span class="confidence-badge" id="confidence-badge">98% Confidence</span>
+                    </div>
+                    <h2 id="prediction-text">Pneumonia</h2>
+
+
+                    <button class="btn-secondary" id="reset-btn">Analyze Another File</button>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+
+</html>
