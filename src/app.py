@@ -3,111 +3,113 @@ import torch
 import librosa
 import numpy as np
 from flask import Flask, render_template, request, jsonify
-from model import RespiratoryCNN, RespiratoryCRNN
+from model import RespiratoryCRNN
+from data_loader import FINAL_CLASSES
 
 app = Flask(__name__)
 
-# --- Model & Config ---
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-MODEL_PATH = "respiratory_crnn_model.pth"
-CLASSES = ['Asthma', 'Bronchiectasis', 'Bronchiolitis', 'COPD', 'Healthy', 'LRTI', 'Pneumonia', 'URTI']
+
+MODEL_PATH = "best_model.pth"
+
+CLASSES = FINAL_CLASSES
 
 model = None
 
+
 def load_model():
+
     global model
-    try:
-        model = RespiratoryCRNN(num_classes=len(CLASSES)).to(device)
-        model.load_state_dict(torch.load(MODEL_PATH, map_location=device))
-        model.eval()
-        print("Model loaded successfully!")
-    except Exception as e:
-        print(f"Error loading model: {e}")
-        model = None
+
+    model = RespiratoryCRNN(num_classes=len(CLASSES)).to(device)
+
+    model.load_state_dict(torch.load(MODEL_PATH, map_location=device))
+
+    model.eval()
+
+    print("Model Loaded")
+
 
 load_model()
 
-# --- Helper Functions ---
-def preprocess_audio(audio_path, target_sample_rate=16000, duration=5.0):
-    try:
-        signal, sr = librosa.load(audio_path, sr=target_sample_rate)
-        num_samples = int(target_sample_rate * duration)
-        if len(signal) > num_samples:
-            signal = signal[:num_samples]
-        else:
-            padding = num_samples - len(signal)
-            signal = np.pad(signal, (0, padding), 'constant')
-            
-        mel_spectrogram = librosa.feature.melspectrogram(
-            y=signal, sr=target_sample_rate, n_mels=128, n_fft=2048, hop_length=512
-        )
-        mel_spectrogram_db = librosa.power_to_db(mel_spectrogram, ref=np.max)
-        
-        mean = np.mean(mel_spectrogram_db)
-        std = np.std(mel_spectrogram_db)
-        mel_spectrogram_db = (mel_spectrogram_db - mean) / (std + 1e-6)
-        
-        input_tensor = torch.tensor(mel_spectrogram_db, dtype=torch.float32).unsqueeze(0).unsqueeze(0)
-        return input_tensor
-    except Exception as e:
-        print(f"Preprocessing Error: {e}")
-        return None
 
-# --- Routes ---
+# -------------------------
+# AUDIO PREPROCESSING
+# -------------------------
+def preprocess_audio(file):
+
+    y, sr = librosa.load(file, sr=22050)
+
+    y = librosa.util.normalize(y)
+
+    y, _ = librosa.effects.trim(y)
+
+    mel = librosa.feature.melspectrogram(
+        y=y,
+        sr=sr,
+        n_mels=64,
+        n_fft=1024,
+        hop_length=512,
+        fmax=8000
+    )
+
+    mel = librosa.power_to_db(mel, ref=np.max)
+
+    mel = (mel - np.mean(mel)) / (np.std(mel) + 1e-6)
+
+    if mel.shape[1] < 128:
+        mel = np.pad(mel, ((0,0),(0,128-mel.shape[1])))
+    else:
+        mel = mel[:,:128]
+
+    mel = torch.tensor(mel).unsqueeze(0).unsqueeze(0).float()
+
+    return mel
+
+
+# -------------------------
+# ROUTES
+# -------------------------
 @app.route('/')
 def home():
-    return render_template('index.html')
+    return render_template("index.html")
 
-@app.route('/predict', methods=['POST'])
+
+@app.route('/predict', methods=["POST"])
 def predict():
+
     if 'file' not in request.files:
-        return jsonify({'error': 'No file uploaded'}), 400
-    
+        return jsonify({"error": "No file uploaded"})
+
     file = request.files['file']
-    if file.filename == '':
-        return jsonify({'error': 'No file selected'}), 400
 
-    if not model:
-        return jsonify({'error': 'Model not loaded'}), 500
+    temp_path = "temp.wav"
 
-    # Save temp file
-    temp_path = "temp_audio.wav"
-    try:
-        file.save(temp_path)
-        
-        input_tensor = preprocess_audio(temp_path)
-        if input_tensor is None:
-             return jsonify({'error': 'Error processing audio file'}), 500
+    file.save(temp_path)
 
-        input_tensor = input_tensor.to(device)
+    mel = preprocess_audio(temp_path)
 
-        with torch.no_grad():
-            outputs = model(input_tensor)
-            probabilities = torch.nn.functional.softmax(outputs, dim=1)
-            _, predicted_idx = torch.max(outputs, 1)
+    mel = mel.to(device)
 
-        predicted_label = CLASSES[predicted_idx.item()]
-        confidence = probabilities[0][predicted_idx.item()].item() * 100
-        
-        # Prepare detailed probabilities for chart
-        probs_dict = {
-            cls: round(prob.item() * 100, 2) 
-            for cls, prob in zip(CLASSES, probabilities[0])
-        }
+    with torch.no_grad():
 
-        return jsonify({
-            'prediction': predicted_label,
-            'confidence': round(confidence, 2),
-            'probabilities': probs_dict
-        })
-        
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
-    finally:
-        # Cleanup
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        output = model(mel)
 
-if __name__ == '__main__':
-    # Debug mode is useful for development
+        probs = torch.softmax(output, dim=1)
+
+        pred = torch.argmax(output, 1).item()
+
+    result = CLASSES[pred]
+
+    confidence = probs[0][pred].item() * 100
+
+    os.remove(temp_path)
+
+    return jsonify({
+        "prediction": result,
+        "confidence": round(confidence, 2)
+    })
+
+
+if __name__ == "__main__":
     app.run(debug=True)

@@ -1,97 +1,137 @@
-import os
 import torch
 import torch.nn as nn
-import torch.optim as optim
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader,random_split
+from model import RespiratoryCRNN
 from data_loader import RespiratoryDataset
-from model import RespiratoryCNN, RespiratoryCRNN
-import numpy as np
+from collections import Counter
+
+
+AUDIO_DIR = "../ICBHI_final_database"
+DIAGNOSIS_FILE = "patient_diagnosis.csv"
+
+EPOCHS = 30
+BATCH_SIZE = 32
+LR = 0.0003
+
 
 def train_model():
-    print("Starting execution of train_model...")
-    # Configuration
-    # Get the directory where the script is located (src/)
-    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-    # Go up one level to the project root and point to the database
-    AUDIO_DIR = os.path.join(SCRIPT_DIR, '..', 'ICBHI_final_database')
-    DIAGNOSIS_FILE = os.path.join(AUDIO_DIR, 'patient_diagnosis.csv')
-    BATCH_SIZE = 16
-    EPOCHS = 25
-    LEARNING_RATE = 0.001
-    
-    # Check if data exists
-    if not os.path.exists(AUDIO_DIR):
-        print(f"Error: Directory {AUDIO_DIR} not found.")
-        return
+
+    dataset = RespiratoryDataset(
+        audio_dir=AUDIO_DIR,
+        diagnosis_file=DIAGNOSIS_FILE
+    )
+
+    train_size = int(0.8*len(dataset))
+    val_size = len(dataset)-train_size
+
+    train_dataset,val_dataset = random_split(dataset,[train_size,val_size])
+
+    train_loader = DataLoader(train_dataset,batch_size=BATCH_SIZE,shuffle=True)
+    val_loader = DataLoader(val_dataset,batch_size=BATCH_SIZE)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using device: {device}")
 
-    # Dataset
-    print("Initializing Dataset...")
-    full_dataset = RespiratoryDataset(AUDIO_DIR, DIAGNOSIS_FILE)
-    
-    train_size = int(0.8 * len(full_dataset))
-    test_size = len(full_dataset) - train_size
-    train_dataset, test_dataset = random_split(full_dataset, [train_size, test_size])
-    
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
-    test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False)
-    
-    print(f"Training on {len(train_dataset)} samples, Testing on {len(test_dataset)} samples.")
-    print(f"Number of classes: {full_dataset.num_classes}")
+    model = RespiratoryCRNN(num_classes=8).to(device)
 
-    # Model
-    model = RespiratoryCRNN(num_classes=full_dataset.num_classes).to(device)
-    criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    labels = [label for _,label in dataset.files]
 
-    # Training Loop
+    class_count = Counter(labels)
+
+    weights = []
+
+    for i in range(8):
+        weights.append(1.0/class_count[i])
+
+    weights = torch.tensor(weights).float().to(device)
+
+    criterion = nn.CrossEntropyLoss(weight=weights)
+
+    optimizer = torch.optim.AdamW(model.parameters(),lr=LR,weight_decay=1e-4)
+
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer,
+        mode='max',
+        patience=3,
+        factor=0.5
+    )
+
+    best_acc = 0
+
     for epoch in range(EPOCHS):
+
         model.train()
-        running_loss = 0.0
+
+        total_loss = 0
         correct = 0
         total = 0
-        
-        for inputs, labels in train_loader:
-            inputs, labels = inputs.to(device), labels.to(device)
-            
+
+        for x,y in train_loader:
+
+            x,y = x.to(device),y.to(device)
+
             optimizer.zero_grad()
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
+
+            outputs = model(x)
+
+            loss = criterion(outputs,y)
+
             loss.backward()
+
             optimizer.step()
-            
-            running_loss += loss.item()
-            _, predicted = torch.max(outputs.data, 1)
-            total += labels.size(0)
-            correct += (predicted == labels).sum().item()
-            
-        epoch_acc = 100 * correct / total
-        print(f"Epoch [{epoch+1}/{EPOCHS}], Loss: {running_loss/len(train_loader):.4f}, Train Acc: {epoch_acc:.2f}%")
-        
-        # Save checkpoint
-        torch.save(model.state_dict(), "respiratory_crnn_checkpoint.pth")
 
-        
-        # Validation
-        model.eval()
-        val_correct = 0
-        val_total = 0
-        with torch.no_grad():
-            for inputs, labels in test_loader:
-                inputs, labels = inputs.to(device), labels.to(device)
-                outputs = model(inputs)
-                _, predicted = torch.max(outputs.data, 1)
-                val_total += labels.size(0)
-                val_correct += (predicted == labels).sum().item()
-        
-        val_acc = 100 * val_correct / val_total
-        print(f"Validation Acc: {val_acc:.2f}%")
+            total_loss += loss.item()
 
-    print("Training Complete.")
-    torch.save(model.state_dict(), "respiratory_crnn_model.pth")
-    print("Model saved to respiratory_crnn_model.pth")
+            _,pred = torch.max(outputs,1)
+
+            total += y.size(0)
+
+            correct += (pred==y).sum().item()
+
+        train_acc = 100*correct/total
+
+        val_acc = evaluate(model,val_loader,device)
+
+        scheduler.step(val_acc)
+
+        print(f"Epoch {epoch+1}/{EPOCHS}")
+        print("Loss:",round(total_loss,4))
+        print("Train Acc:",round(train_acc,2))
+        print("Val Acc:",round(val_acc,2))
+
+        if val_acc > best_acc:
+
+            best_acc = val_acc
+
+            torch.save(model.state_dict(),"best_model.pth")
+
+            print("Best Model Saved")
+
+    print("Best Accuracy:",best_acc)
+
+
+def evaluate(model,loader,device):
+
+    model.eval()
+
+    correct = 0
+    total = 0
+
+    with torch.no_grad():
+
+        for x,y in loader:
+
+            x,y = x.to(device),y.to(device)
+
+            outputs = model(x)
+
+            _,pred = torch.max(outputs,1)
+
+            total += y.size(0)
+
+            correct += (pred==y).sum().item()
+
+    return 100*correct/total
+
 
 if __name__ == "__main__":
     train_model()
